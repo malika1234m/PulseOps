@@ -17,6 +17,7 @@ import (
 
 type Delivery struct {
 	DB                                        *pgxpool.Pool
+	Changed                                   func(int64)
 	Webhooks                                  *http.Client
 	SMTPAddress, SMTPUser, SMTPPassword, From string
 }
@@ -37,13 +38,13 @@ func (d Delivery) Run(ctx context.Context) {
 }
 
 type queued struct {
-	ID                         int64
+	ID, UserID                 int64
 	Kind, Destination, Message string
 	Attempts                   int
 }
 
 func (d Delivery) batch(ctx context.Context) error {
-	rows, err := d.DB.Query(ctx, `SELECT h.id,c.kind,c.destination,h.message,h.attempts
+	rows, err := d.DB.Query(ctx, `SELECT h.id,c.user_id,c.kind,c.destination,h.message,h.attempts
  FROM notification_history h JOIN notification_channels c ON c.id=h.channel_id
  WHERE h.sent_at IS NULL AND h.attempts<5 AND h.next_attempt<=now()
  ORDER BY h.next_attempt,h.id LIMIT 10`)
@@ -54,7 +55,7 @@ func (d Delivery) batch(ctx context.Context) error {
 	var events []queued
 	for rows.Next() {
 		var event queued
-		if err = rows.Scan(&event.ID, &event.Kind, &event.Destination, &event.Message, &event.Attempts); err != nil {
+		if err = rows.Scan(&event.ID, &event.UserID, &event.Kind, &event.Destination, &event.Message, &event.Attempts); err != nil {
 			return err
 		}
 		events = append(events, event)
@@ -82,6 +83,9 @@ func (d Delivery) batch(ctx context.Context) error {
 		}
 		if err != nil {
 			return err
+		}
+		if d.Changed != nil {
+			d.Changed(event.UserID)
 		}
 	}
 	return nil

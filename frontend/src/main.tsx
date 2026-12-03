@@ -20,7 +20,7 @@ import {
   Siren,
   X,
 } from 'lucide-react'
-import { StrictMode, useCallback, useEffect, useState } from 'react'
+import { StrictMode, useCallback, useEffect, useEffectEvent, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   BrowserRouter,
@@ -207,6 +207,9 @@ function Shell({ user }: { user: User }) {
   const [mobile, setMobile] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
   const navigate = useNavigate()
+  const redirectExpiredSession = useEffectEvent(() => {
+    if (!signingOut) navigate('/login', { replace: true })
+  })
   const location = useLocation()
   const title =
     [...navigation]
@@ -219,16 +222,28 @@ function Shell({ user }: { user: User }) {
   }, [])
   useEffect(() => {
     const stream = new EventSource('/api/events')
+    let disposed = false
     stream.onopen = () => setLive(true)
     stream.onerror = () => {
       setLive(false)
       api('/me').catch((error) => {
-        if (error instanceof APIError && error.status === 401) navigate('/login', { replace: true })
+        if (!disposed && error instanceof APIError && error.status === 401) redirectExpiredSession()
       })
     }
-    stream.addEventListener('changed', () => refresh())
-    return () => stream.close()
-  }, [refresh, navigate])
+    let pending: ReturnType<typeof setTimeout> | undefined
+    stream.addEventListener('changed', () => {
+      if (pending !== undefined) return
+      pending = setTimeout(() => {
+        pending = undefined
+        refresh()
+      }, 250)
+    })
+    return () => {
+      disposed = true
+      clearTimeout(pending)
+      stream.close()
+    }
+  }, [refresh])
   useEffect(() => {
     if (!toast) return
     const timer = setTimeout(() => setToast(''), 3800)

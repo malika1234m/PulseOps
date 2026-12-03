@@ -8,18 +8,26 @@ export class APIError extends Error {
   }
 }
 
-export async function api<T>(
-  path: string,
-  method = 'GET',
-  body?: unknown,
-  signal?: AbortSignal,
-): Promise<T> {
-  const response = await fetch('/api' + path, {
-    method,
-    signal,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
+export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch('/api' + path, {
+      method,
+      signal: AbortSignal.timeout(12000),
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new APIError(
+        408,
+        method === 'GET'
+          ? 'The request timed out. Try again.'
+          : 'The request timed out. Check whether your change was saved before retrying.',
+      )
+    }
+    throw new APIError(0, 'Could not reach PulseOps. Try again.')
+  }
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}))
     throw new APIError(response.status, payload.error ?? 'The service is unavailable. Try again.')
@@ -31,15 +39,18 @@ export function useData<T>(path: string, version = 0) {
   const [result, setResult] = useState<{ path: string; data?: T; error?: Error }>({ path })
   const [refresh, setRefresh] = useState(0)
   useEffect(() => {
-    const controller = new AbortController()
-    api<T>(path, 'GET', undefined, controller.signal)
+    // Ignore stale results while allowing proxied GETs to finish on their connection.
+    let current = true
+    api<T>(path)
       .then((data) => {
-        if (!controller.signal.aborted) setResult({ path, data })
+        if (current) setResult({ path, data })
       })
       .catch((error) => {
-        if (!controller.signal.aborted) setResult({ path, error })
+        if (current) setResult({ path, error })
       })
-    return () => controller.abort()
+    return () => {
+      current = false
+    }
   }, [path, version, refresh])
   return {
     data: result.path === path ? result.data : undefined,
@@ -109,6 +120,17 @@ export type ChannelInput = {
   ssl: boolean
 }
 export type Channel = ChannelInput & { id: number }
+export type AlertDelivery = {
+  id: number
+  monitor: string
+  channel: ChannelInput['kind']
+  event: 'downtime' | 'recovery' | 'ssl'
+  created_at: string | null
+  sent_at: string | null
+  attempts: number
+  last_error: string
+  status: 'queued' | 'retrying' | 'delivered' | 'failed'
+}
 export type Maintenance = { id: number; title: string; body: string; starts_at: string; ends_at: string }
 export type PageInput = {
   slug: string

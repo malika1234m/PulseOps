@@ -4,11 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"net/mail"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/bcrypt"
@@ -27,19 +25,6 @@ func ValidEmail(address string) bool {
 }
 
 func validPassword(password string) bool { return len(password) >= 12 && len(password) <= 72 }
-
-func (s *Server) session(w http.ResponseWriter, user int64) {
-	expires := time.Now().Add(12 * time.Hour)
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
-		Subject: strconv.FormatInt(user, 10), Issuer: "pulseops", ExpiresAt: jwt.NewNumericDate(expires),
-	}).SignedString(s.Secret)
-	if err != nil {
-		fail(w, 500, "Session could not be created")
-		return
-	}
-	http.SetCookie(w, &http.Cookie{Name: "pulse_session", Value: token, Path: "/", HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteStrictMode, Expires: expires})
-	reply(w, 200, map[string]int64{"id": user})
-}
 
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	var in credentials
@@ -67,7 +52,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		dbError(w, err)
 		return
 	}
-	s.session(w, user)
+	s.startSession(w, r, user, string(hash))
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -95,12 +80,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "Invalid email or password")
 		return
 	}
-	s.session(w, user)
-}
-
-func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: "pulse_session", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteStrictMode})
-	reply(w, 204, nil)
+	s.startSession(w, r, user, hash)
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request, user int64) {
@@ -141,7 +121,19 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, user int
 		fail(w, 500, "Password could not be changed")
 		return
 	}
-	tag, err := s.DB.Exec(r.Context(), `UPDATE users SET password_hash=$1 WHERE id=$2 AND password_hash=$3`, string(hash), user, previous)
+	ctx := r.Context()
+	session, err := s.newSession(user)
+	if err != nil {
+		fail(w, 500, "Session could not be created")
+		return
+	}
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		dbError(w, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `UPDATE users SET password_hash=$1 WHERE id=$2 AND password_hash=$3`, string(hash), user, previous)
 	if err != nil {
 		dbError(w, err)
 		return
@@ -150,5 +142,18 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, user int
 		fail(w, 409, "Password changed during this request")
 		return
 	}
+	if _, err = tx.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, user); err != nil {
+		dbError(w, err)
+		return
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO sessions(id,user_id,expires_at) VALUES($1,$2,$3)`, session.id, user, session.expires); err != nil {
+		dbError(w, err)
+		return
+	}
+	if err = tx.Commit(ctx); err != nil {
+		dbError(w, err)
+		return
+	}
+	s.setSessionCookie(w, session)
 	reply(w, 204, nil)
 }

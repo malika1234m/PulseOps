@@ -66,3 +66,15 @@ func (s *Server) saveChannel(w http.ResponseWriter, r *http.Request, user int64)
 func (s *Server) deleteChannel(w http.ResponseWriter, r *http.Request, user int64) {
 	s.remove(w, r, user, `DELETE FROM notification_channels WHERE user_id=$1 AND id=$2`)
 }
+
+func (s *Server) notificationHistory(w http.ResponseWriter, r *http.Request, user int64) {
+	s.query(w, r, `SELECT COALESCE(jsonb_agg(to_jsonb(item) ORDER BY id DESC), '[]') FROM (
+ SELECT h.id, m.name AS monitor, c.kind AS channel, split_part(h.event_key, ':', 1) AS event,
+ h.created_at, h.sent_at, h.attempts, h.last_error,
+ CASE WHEN h.sent_at IS NOT NULL THEN 'delivered' WHEN h.attempts >= 5 THEN 'failed'
+      WHEN h.attempts > 0 THEN 'retrying' ELSE 'queued' END AS status
+ FROM notification_history h
+ JOIN notification_channels c ON h.channel_id=c.id
+ JOIN monitors m ON h.monitor_id=m.id
+ WHERE c.user_id=$1 AND m.user_id=$1 ORDER BY h.id DESC LIMIT 50) item`, user)
+}

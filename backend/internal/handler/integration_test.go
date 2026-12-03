@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,14 +26,18 @@ import (
 func TestSessionValidation(t *testing.T) {
 	server := Server{Secret: []byte("test-key-for-unit-tests-at-least-32-bytes")}
 	recorder := httptest.NewRecorder()
-	server.session(recorder, 42)
+	session, err := server.newSession(42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.setSessionCookie(recorder, session)
 	cookie := recorder.Result().Cookies()[0]
 	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
 		t.Fatalf("insecure cookie: %v", cookie)
 	}
 	req := httptest.NewRequest("GET", "/api/me", nil)
 	req.AddCookie(cookie)
-	if id, ok := server.identity(req); !ok || id != 42 {
+	if identity, ok := server.identity(req); !ok || identity.user != 42 || identity.id != session.id {
 		t.Fatal("valid session rejected")
 	}
 	req.Header.Set("Authorization", "Bearer "+cookie.Value+"a")
@@ -70,7 +77,14 @@ func TestAPIAndRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &Server{DB: db, Secret: []byte("integration-test-secret-longer-than-32-bytes")}
-	httpServer := httptest.NewServer(app.Routes())
+	mux := http.NewServeMux()
+	mux.Handle("/", app.Routes())
+	mux.HandleFunc("GET /test/events", func(w http.ResponseWriter, r *http.Request) {
+		if session, ok := app.authorize(w, r); ok {
+			app.streamEvents(w, r, session, 150*time.Millisecond, 75*time.Millisecond)
+		}
+	})
+	httpServer := httptest.NewServer(mux)
 	defer httpServer.Close()
 	newClient := func() *http.Client {
 		jar, _ := cookiejar.New(nil)
@@ -108,7 +122,17 @@ func TestAPIAndRepository(t *testing.T) {
 	call(bob, "POST", "/api/register", credentials{Email: "bob@example.com", Password: pass}, 200)
 	call(alice, "GET", "/api/me", nil, 200)
 	call(alice, "POST", "/api/monitors", monitorInput{Name: "Restricted", URL: "http://localhost:8080"}, 400)
-	input := monitorInput{Name: "API", URL: "https://example.com", Method: "GET", Expected: 200, Interval: 15, Timeout: 2, Threshold: 2}
+	var responseCode atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(int(responseCode.Load()))
+	}))
+	defer endpoint.Close()
+	checker := monitor.Client()
+	// Route this integration fixture locally, keeping the production transport configuration unchanged.
+	checker.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, endpoint.Listener.Addr().String())
+	}
+	input := monitorInput{Name: "API", URL: "http://example.com", Method: "GET", Expected: 200, Interval: 15, Timeout: 2, Threshold: 2}
 	call(alice, "POST", "/api/monitors", input, 200)
 	call(alice, "POST", "/api/channels", channelInput{Kind: "email", Destination: "alerts@example.com", Downtime: true, Recovery: true, SSL: true}, 200)
 	call(bob, "GET", "/api/monitors/1", nil, 404)
@@ -119,7 +143,7 @@ func TestAPIAndRepository(t *testing.T) {
 	if err != nil || len(targets) != 1 {
 		t.Fatalf("due: %+v, %v", targets, err)
 	}
-	stream, err := http.NewRequestWithContext(ctx, "GET", httpServer.URL+"/api/events", nil)
+	stream, err := http.NewRequestWithContext(ctx, "GET", httpServer.URL+"/test/events", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,12 +159,25 @@ func TestAPIAndRepository(t *testing.T) {
 	if _, err = io.ReadFull(res.Body, frame); err != nil {
 		t.Fatal(err)
 	}
+	heartbeat := make([]byte, len(": heartbeat\n\n"))
+	if _, err = io.ReadFull(res.Body, heartbeat); err != nil || string(heartbeat) != ": heartbeat\n\n" {
+		t.Fatalf("idle stream did not send a heartbeat: %q, %v", heartbeat, err)
+	}
 	res.Body.Close()
 	target := targets[0]
 	record := func(success bool) {
 		t.Helper()
 		expiry := time.Now().Add(24 * time.Hour).Truncate(time.Second)
-		changed, err := store.Record(ctx, target, monitor.Result{At: time.Now().UTC(), Success: success, Status: 503, Latency: 8, Error: "test check", TLSExpires: &expiry})
+		responseCode.Store(http.StatusServiceUnavailable)
+		if success {
+			responseCode.Store(http.StatusOK)
+		}
+		result := monitor.Check(ctx, checker, target)
+		if result.Success != success || result.Status != int(responseCode.Load()) {
+			t.Fatalf("unexpected HTTP check: %+v", result)
+		}
+		result.TLSExpires = &expiry
+		changed, err := store.Record(ctx, target, result)
 		if err != nil || !changed {
 			t.Fatalf("record: %t %v", changed, err)
 		}
@@ -180,6 +217,13 @@ func TestAPIAndRepository(t *testing.T) {
 	if incidentCount != 1 || downtime != 1 || recovery != 1 {
 		t.Fatalf("incidents=%d downtime=%d recovery=%d", incidentCount, downtime, recovery)
 	}
+	alerts := call(alice, "GET", "/api/notification-history", nil, 200)
+	if !strings.Contains(alerts, `"status":"queued"`) || !strings.Contains(alerts, `"event":"recovery"`) || strings.Contains(alerts, "alerts@example.com") {
+		t.Fatal(alerts)
+	}
+	if content := call(bob, "GET", "/api/notification-history", nil, 200); strings.TrimSpace(content) != "[]" {
+		t.Fatal(content)
+	}
 	input.Paused = true
 	call(alice, "PUT", "/api/monitors/1", input, 200)
 	if changed, err := store.Record(ctx, target, monitor.Result{}); changed || err != nil {
@@ -191,8 +235,35 @@ func TestAPIAndRepository(t *testing.T) {
 	if err = db.QueryRow(ctx, "SELECT count(*) FROM results").Scan(&incidentCount); err != nil || incidentCount != 0 {
 		t.Fatalf("retention rows=%d err=%v", incidentCount, err)
 	}
+	// Preserve a copy of the old cookie to verify server-side invalidation.
+	base, err := url.Parse(httpServer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCookie := alice.Jar.Cookies(base)[0]
+	secondSession := newClient()
+	call(secondSession, "POST", "/api/login", credentials{Email: "alice@example.com", Password: pass}, 200)
+	oldSession := newClient()
+	oldSession.Jar.SetCookies(base, []*http.Cookie{oldCookie})
+	revokedStream, err := oldSession.Do(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revokedStream.Body.Close()
+	if _, err = io.ReadFull(revokedStream.Body, frame); err != nil {
+		t.Fatal(err)
+	}
 	call(alice, "PUT", "/api/me/password", map[string]string{"current": pass, "password": "a different password"}, 204)
+	// The stream can emit a scheduled heartbeat before the update commits.
+	if _, err = io.Copy(io.Discard, revokedStream.Body); err != nil {
+		t.Fatalf("revoked live session did not close: %v", err)
+	}
+	call(oldSession, "GET", "/api/me", nil, 401)
+	call(secondSession, "GET", "/api/me", nil, 401)
+	call(alice, "GET", "/api/me", nil, 200)
+	newCookie := alice.Jar.Cookies(base)[0]
 	call(alice, "POST", "/api/logout", nil, 204)
+	alice.Jar.SetCookies(base, []*http.Cookie{newCookie})
 	call(alice, "GET", "/api/me", nil, 401)
 	call(alice, "POST", "/api/login", credentials{Email: "alice@example.com", Password: pass}, 401)
 	call(alice, "POST", "/api/login", credentials{Email: "alice@example.com", Password: "a different password"}, 200)

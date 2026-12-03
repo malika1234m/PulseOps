@@ -7,7 +7,7 @@ PulseOps monitors public websites and APIs, records their response times and ava
 - Configure HTTP methods, expected status codes, timeouts, intervals, and incident thresholds per monitor.
 - Run real HTTP checks in a bounded Go worker pool and persist results in PostgreSQL.
 - View live check and incident updates through Server-Sent Events.
-- Send email and Discord alerts from a durable PostgreSQL outbox.
+- Send email and Discord alerts from a durable PostgreSQL outbox and inspect delivery attempts in Notifications.
 - Publish selected service health, 30 days of daily uptime, and maintenance announcements.
 - Inspect process health, database readiness, and optional Prometheus and Grafana metrics.
 
@@ -29,7 +29,7 @@ docker compose up --build
 
 Open [http://localhost:8088](http://localhost:8088), register an account, and add an HTTPS endpoint you own or are authorized to monitor. A first check is scheduled immediately. DNS resolution and outbound HTTP/HTTPS must be available to the backend. Compose binds the app and observability UIs to loopback by default.
 
-Run `docker compose --profile observability up --build` for Grafana on port 3000 and Prometheus on port 9090. Grafana provisions the Prometheus datasource. Try `rate(pulseops_checks_total[5m])` and `rate(pulseops_failed_checks_total[5m])`. These counters measure attempts, including retries.
+Run `docker compose --profile observability up --build` for Grafana on port 3000 and Prometheus on port 9090. Sign in to Grafana as `admin` with the password in `.env` and open **PulseOps monitoring engine** in the **PulseOps** folder. The provisioned dashboard shows scrape health, workers, and check attempt and failure rates. Both counters include retries.
 
 ## Architecture
 
@@ -71,6 +71,7 @@ sequenceDiagram
 
 ```mermaid
 erDiagram
+    USERS ||--o{ SESSIONS : signs_in
     USERS ||--o{ MONITORS : owns
     MONITORS ||--o{ RESULTS : produces
     MONITORS ||--o{ INCIDENTS : triggers
@@ -109,7 +110,7 @@ Handlers own HTTP-facing SQL projections, and the repository owns scheduler writ
 | `MONITOR_WORKERS` | Fixed workers and queue capacity, default 8, range 1–64. |
 | `RETENTION_DAYS` | Monitoring results retention, default 90 days, range 1–365. |
 | `SMTP_ADDRESS`, `SMTP_FROM`, `SMTP_USER`, `SMTP_PASSWORD` | Email relay using STARTTLS and optional SMTP authentication. |
-| `GRAFANA_ADMIN_PASSWORD` | Initial administrator password for the observability profile. |
+| `GRAFANA_PORT`, `GRAFANA_ADMIN_PASSWORD` | Local Grafana port and initial administrator password for the observability profile. |
 
 ## API and testing
 
@@ -149,14 +150,14 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-Start PulseOps before running Playwright. The end-to-end test intentionally expects HTTP 418 from its target to exercise incident detection. Override the target with `PULSEOPS_TEST_ENDPOINT` and the app URL with `PULSEOPS_E2E_URL`.
+Start PulseOps before running Playwright. The end-to-end test uses a reserved `.invalid` domain to exercise incident detection without contacting a real website. The Go integration test uses a local HTTP fixture to verify response handling and recovery. Override the target with `PULSEOPS_TEST_ENDPOINT` and the app URL with `PULSEOPS_E2E_URL`.
 
 ## Engineering decisions
 
 - A fixed-size queue applies backpressure. The scheduler deduplicates in-flight monitor IDs, and a PostgreSQL advisory lock keeps the engine and outbox on one active process per database.
 - Result persistence, incident transitions, and notification creation commit in the same transaction. An edit or pause invalidates an older result through a monitor revision number.
 - The HTTP dialer validates resolved addresses and dials only those addresses. Each redirect is checked before it is followed. HTTP is limited to port 80 and HTTPS to port 443.
-- Account resources are scoped by user ID in SQL. Credentials are hashed with bcrypt and the browser uses an HttpOnly SameSite Strict JWT cookie.
-- The service is designed for a single regional instance. Distributed leases, segmented egress, long-term aggregates, token revocation, alert delivery diagnostics, and multi-region probes are future improvements.
+- Account resources are scoped by user ID in SQL. Credentials are hashed with bcrypt and the browser uses an HttpOnly SameSite Strict JWT cookie. PostgreSQL tracks active sessions so logout and password changes revoke old tokens.
+- The service is designed for a single regional instance. Distributed leases, segmented egress, long-term aggregates, and multi-region probes are future improvements.
 
 See [Engineering notes](docs/ENGINEERING.md), [AWS EC2 deployment](docs/DEPLOYMENT.md), and [Development progress](DEVELOPMENT_PROGRESS.md).

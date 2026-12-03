@@ -17,10 +17,9 @@
 
 - The Cloud environment did not complete direct HTTPS checks against the public example endpoint. The running application correctly recorded the connection failure and opened an incident. The healthy, slow, and failing HTTP cases were verified separately against local fixtures.
 - Live SMTP and Discord provider deliveries require a configured relay and webhook. The suite covers durable alert creation and a local Discord-protocol fixture.
-- An alert can be delivered twice if the provider accepts it and the outbox cannot save the result. Add delivery history and provider-level idempotency where supported.
+- An alert can be delivered twice if the provider accepts it and the outbox cannot save the result. Add provider-level idempotency where supported.
 - Deployments use one active scheduler per database and one region. Add database leases and a distributed event bus before horizontal scaling.
-- JWTs expire after 12 hours. Logout removes the browser cookie and older tokens remain valid until expiration. Add refresh-token rotation or server-managed revocation before a broader rollout.
-- Monitor retention currently deletes old rows hourly. Evaluate batch deletes or table partitioning with higher-volume data.
+- Monitor retention deletes old rows in 5,000-row batches each hour. Evaluate partition expiration with higher-volume data.
 - No EC2 instance was provisioned. To verify a deployment on an existing instance, follow [the EC2 guide](docs/DEPLOYMENT.md).
 
 ## Verification
@@ -29,3 +28,12 @@
 - The HTTP benchmark ran three batches per sub-benchmark. This Cloud run measured approximately 185 ms per 16-request batch with one worker and 42.6 ms with four workers.
 - Frontend linting, TypeScript checking, two component tests and the production build passed. Chromium verified the registration-to-public-status flow and mobile navigation.
 - Docker images built with the Cloud session CA mounted as a build secret for registry access. The CA override was kept outside the repository.
+
+## Release audit
+
+- Added database-backed JWT revocation, password-change session rotation, and SSE heartbeat and revocation tests.
+- Made expected redirect statuses observable and prevented mutation-capable checks from following redirects. The check result distinguishes DNS, certificate, timeout, and redirect-policy failures.
+- Exposed account-scoped alert delivery history, added a Grafana dashboard, and moved Compose, Prometheus, Grafana, and browser smoke tests into GitHub Actions.
+- Expanded verification to include actual healthy and failed responses from a local HTTP fixture, session invalidation, delivery history, and publishing and unpublishing a status page with maintenance.
+- Confirmed the full browser flow on the Vite development server and on the Compose stack. The regression check covers navigating between protected views while live updates are active.
+- The frontend production build, ESLint, TypeScript, component tests, and dependency audit passed. The audit reported zero npm vulnerabilities.

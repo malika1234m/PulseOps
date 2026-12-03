@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: PulseOps
+    type: file
+    folder: PulseOps
+    disableDeletion: true
+    editable: false
+    options:
+      path: /opt/pulseops/dashboards

@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/time/rate"
@@ -63,8 +62,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("PUT /api/monitors/{id}", s.auth(s.saveMonitor))
 	mux.HandleFunc("DELETE /api/monitors/{id}", s.auth(s.deleteMonitor))
 	mux.HandleFunc("GET /api/incidents", s.auth(s.incidents))
-	mux.HandleFunc("GET /api/events", s.auth(s.events))
+	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("GET /api/channels", s.auth(s.channels))
+	mux.HandleFunc("GET /api/notification-history", s.auth(s.notificationHistory))
 	mux.HandleFunc("POST /api/channels", s.auth(s.saveChannel))
 	mux.HandleFunc("PUT /api/channels/{id}", s.auth(s.saveChannel))
 	mux.HandleFunc("DELETE /api/channels/{id}", s.auth(s.deleteChannel))
@@ -131,30 +131,10 @@ func id(r *http.Request) int64 {
 
 func (s *Server) auth(next authenticated) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := s.identity(r)
-		if !ok {
-			fail(w, 401, "Sign in to continue")
-			return
-		}
-		next(w, r, user)
-	}
-}
-
-func (s *Server) identity(r *http.Request) (int64, bool) {
-	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if token == "" {
-		if cookie, err := r.Cookie("pulse_session"); err == nil {
-			token = cookie.Value
+		if session, ok := s.authorize(w, r); ok {
+			next(w, r, session.user)
 		}
 	}
-	claims := &jwt.RegisteredClaims{}
-	parsed, err := jwt.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) { return s.Secret, nil },
-		jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer("pulseops"), jwt.WithExpirationRequired())
-	if err != nil || !parsed.Valid {
-		return 0, false
-	}
-	user, err := strconv.ParseInt(claims.Subject, 10, 64)
-	return user, err == nil && user > 0
 }
 
 func (s *Server) limitAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -199,12 +179,17 @@ func (s *Server) Changed(user int64) {
 	}
 }
 
-func (s *Server) events(w http.ResponseWriter, r *http.Request, user int64) {
-	flusher, ok := w.(http.Flusher)
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.authorize(w, r)
 	if !ok {
-		fail(w, 500, "Streaming unavailable")
 		return
 	}
+	s.streamEvents(w, r, session, 20*time.Second, 10*time.Second)
+}
+
+func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, session sessionIdentity, heartbeat, writeTimeout time.Duration) {
+	user := session.user
+	controller := http.NewResponseController(w)
 	ch := make(chan struct{}, 1)
 	s.mu.Lock()
 	if len(s.listeners[user]) >= 5 {
@@ -225,37 +210,44 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user int64) {
 		}
 		s.mu.Unlock()
 	}()
+	// Re-check after registering the listener so revocation cannot race subscription.
+	if active, err := s.sessionActive(r.Context(), session); err != nil || !active {
+		if err != nil {
+			dbError(w, err)
+		} else {
+			fail(w, 401, "Sign in to continue")
+		}
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	write := func(message string) bool {
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Second))
-		_, err := fmt.Fprint(w, message)
-		if err == nil {
-			flusher.Flush()
+		if err := controller.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+			return false
 		}
-		return err == nil
+		if _, err := fmt.Fprint(w, message); err != nil || controller.Flush() != nil {
+			return false
+		}
+		// Without clearing this deadline, the idle time can outlast the write budget.
+		return controller.SetWriteDeadline(time.Time{}) == nil
 	}
 	if !write("event: changed\ndata: {}\n\n") {
 		return
 	}
-	tick := time.NewTicker(20 * time.Second)
+	tick := time.NewTicker(heartbeat)
 	defer tick.Stop()
-	expiry := time.NewTimer(10 * time.Minute)
-	defer expiry.Stop()
 	for {
+		event := "event: changed\ndata: {}\n\n"
 		select {
 		case <-r.Context().Done():
 			return
-		case <-expiry.C:
-			return
 		case <-tick.C:
-			if !write(": heartbeat\n\n") {
-				return
-			}
+			event = ": heartbeat\n\n"
 		case <-ch:
-			if !write("event: changed\ndata: {}\n\n") {
-				return
-			}
+		}
+		active, err := s.sessionActive(r.Context(), session)
+		if err != nil || !active || !write(event) {
+			return
 		}
 	}
 }

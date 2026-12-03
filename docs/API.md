@@ -11,15 +11,16 @@ Authentication endpoints set the `pulse_session` HttpOnly cookie. Protected endp
 | GET | `/metrics` | Prometheus check attempts, failures, worker count |
 | POST | `/api/register` | Email and password. Returns account ID and sets cookie. |
 | POST | `/api/login` | Email and password. Returns account ID and sets cookie. |
-| POST | `/api/logout` | Clears the browser session cookie. |
+| POST | `/api/logout` | Revokes the session and clears the browser cookie. |
 | GET | `/api/me` | Account ID, email, creation time |
-| PUT | `/api/me/password` | `current` and new `password` |
+| PUT | `/api/me/password` | `current` and new `password`. Revokes all existing sessions and gives the requester a new cookie. |
 | GET | `/api/overview` | Totals, 24-hour aggregates, hourly series and latest checks |
 | GET, POST | `/api/monitors` | List monitors or create a monitor |
 | GET, PUT, DELETE | `/api/monitors/{id}` | Details, full configuration replacement, deletion |
 | GET | `/api/incidents` | Latest 100 incidents and durations |
 | GET, POST | `/api/channels` | List or create email and Discord destinations |
 | PUT, DELETE | `/api/channels/{id}` | Update preferences or remove a channel |
+| GET | `/api/notification-history` | Latest 50 delivery attempts and statuses for the account |
 | GET, POST | `/api/status-pages` | List or create pages |
 | PUT, DELETE | `/api/status-pages/{id}` | Replace page configuration or delete page |
 | POST | `/api/status-pages/{id}/maintenance` | Schedule maintenance |
@@ -44,7 +45,7 @@ Health and metrics are available on the backend listener. The frontend Nginx pro
 }
 ```
 
-Sites support HTTP and HTTPS on their default ports. Timeout must be within the configured interval, which has a 15-second minimum. Only the final response status after up to five requests is evaluated. Results report 0 for HTTP status when no response was accepted. Changes invalidate in-flight work based on the monitor revision.
+Sites support HTTP and HTTPS on their default ports. Timeout must be within the configured interval, which has a 15-second minimum. GET and HEAD follow up to four approved redirects and stop on the configured expected status. Other methods report the first response. HTTPS checks cannot follow a redirect to HTTP. Results report 0 for HTTP status when no response was accepted. Changes invalidate in-flight work based on the monitor revision.
 
 ### Notification and status requests
 
@@ -54,4 +55,4 @@ Sites support HTTP and HTTPS on their default ports. Timeout must be within the 
 
 ### Live updates
 
-The event stream sends `event: changed` with an empty JSON object after a relevant update and on connection. Clients re-fetch the REST data they display. Heartbeats are sent every 20 seconds. The stream reconnects periodically and the HTTP layer revalidates authentication on reconnect. A client never receives another account’s notifications on its event stream.
+The event stream sends `event: changed` with an empty JSON object after a relevant update and on connection. Clients re-fetch the REST data they display. Heartbeats are sent every 20 seconds. The server revalidates the session before each event and heartbeat and closes revoked or expired streams. A client never receives another account’s notifications on its event stream.

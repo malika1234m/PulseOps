@@ -1,0 +1,127 @@
+{
+  "title": "PulseOps monitoring engine",
+  "uid": "pulseops-engine",
+  "tags": [
+    "pulseops"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Check attempts per second",
+      "description": "Includes initial requests and retries.",
+      "gridPos": {
+        "h": 9,
+        "w": 16,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(pulseops_checks_total[5m]))",
+          "legendFormat": "Total",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "pulseops-prom"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(pulseops_failed_checks_total[5m]))",
+          "legendFormat": "Failed",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "pulseops-prom"
+          }
+        }
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pulseops-prom"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Configured workers",
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 16,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(pulseops_workers)",
+          "instant": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "pulseops-prom"
+          }
+        }
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pulseops-prom"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Prometheus scrape status",
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"pulseops\"}",
+          "instant": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "pulseops-prom"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Down",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "Up",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "options": {
+        "colorMode": "value"
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pulseops-prom"
+      }
+    }
+  ]
+}

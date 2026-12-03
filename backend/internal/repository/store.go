@@ -22,8 +22,17 @@ func (s Store) Due(ctx context.Context, limit int) ([]monitor.Target, error) {
 }
 
 func (s Store) Prune(ctx context.Context, before time.Time) error {
-	_, err := s.DB.Exec(ctx, `DELETE FROM results WHERE checked_at<$1`, before)
-	return err
+	if _, err := s.DB.Exec(ctx, `DELETE FROM sessions WHERE expires_at <= now()`); err != nil {
+		return err
+	}
+	for {
+		tag, err := s.DB.Exec(ctx, `DELETE FROM results WHERE id IN (
+			SELECT id FROM results WHERE checked_at < $1 ORDER BY checked_at LIMIT 5000
+		)`, before)
+		if err != nil || tag.RowsAffected() < 5000 {
+			return err
+		}
+	}
 }
 
 func (s Store) Record(ctx context.Context, target monitor.Target, result monitor.Result) (bool, error) {

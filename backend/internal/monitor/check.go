@@ -2,6 +2,8 @@ package monitor
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -24,6 +26,12 @@ type Result struct {
 	Error           string
 	TLSExpires      *time.Time
 }
+
+var (
+	errRestrictedAddress = errors.New("destination resolved to a restricted address")
+	errRedirectLimit     = errors.New("redirect limit reached")
+	errRedirectPolicy    = errors.New("redirect target is not permitted")
+)
 
 var blocked = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("168.63.129.16/32"),
@@ -84,7 +92,7 @@ func Client() *http.Client {
 			}
 			for _, ip := range addresses {
 				if !public(ip) {
-					return nil, fmt.Errorf("destination resolved to a restricted address")
+					return nil, errRestrictedAddress
 				}
 			}
 			// Dial only the addresses we validated. The transport preserves the original TLS hostname.
@@ -103,16 +111,21 @@ func Client() *http.Client {
 	}
 	return &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
-			return fmt.Errorf("redirect limit reached")
+			return errRedirectLimit
 		}
-		return ValidateURL(req.URL.String())
+		if err := ValidateURL(req.URL.String()); err != nil {
+			return errRedirectPolicy
+		}
+		if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return errRedirectPolicy
+		}
+		return nil
 	}}
 }
 
 func Check(ctx context.Context, client *http.Client, target Target) Result {
 	start := time.Now()
 	result := Result{At: start.UTC()}
-	deferTimer := func() int { return int(time.Since(start).Milliseconds()) }
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(target.Timeout)*time.Second)
 	defer cancel()
 	if err := ValidateURL(target.URL); err != nil {
@@ -125,14 +138,21 @@ func Check(ctx context.Context, client *http.Client, target Target) Result {
 		return result
 	}
 	req.Header.Set("User-Agent", "PulseOps/1.0")
-	res, err := client.Do(req)
-	result.Latency = deferTimer()
-	if err != nil {
-		if ctx.Err() != nil {
-			result.Error = "request canceled or timed out"
-		} else {
-			result.Error = "connection, TLS, or redirect policy failure"
+	// Reuse the transport while keeping each monitor's redirect policy local to its check.
+	checkClient := *client
+	checkClient.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if next.Response.StatusCode == target.Expected || !retryableMethod(target.Method) {
+			return http.ErrUseLastResponse
 		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(next, via)
+		}
+		return errRedirectPolicy
+	}
+	res, err := checkClient.Do(req)
+	result.Latency = int(time.Since(start).Milliseconds())
+	if err != nil {
+		result.Error = checkError(err)
 		return result
 	}
 	defer res.Body.Close()
@@ -146,4 +166,32 @@ func Check(ctx context.Context, client *http.Client, target Target) Result {
 		result.TLSExpires = &expiry
 	}
 	return result
+}
+
+func retryableMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead
+}
+
+func checkError(err error) string {
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var network net.Error
+	switch {
+	case errors.Is(err, errRestrictedAddress):
+		return errRestrictedAddress.Error()
+	case errors.Is(err, errRedirectLimit):
+		return errRedirectLimit.Error()
+	case errors.Is(err, errRedirectPolicy):
+		return errRedirectPolicy.Error()
+	case errors.Is(err, context.Canceled):
+		return "request canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return "request timed out"
+	case errors.As(err, &dns):
+		return "DNS resolution failed"
+	case errors.As(err, &cert):
+		return "TLS certificate verification failed"
+	default:
+		return "connection failed"
+	}
 }

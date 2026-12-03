@@ -52,9 +52,49 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
-  images:
+  compose:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t pulseops-backend ./backend
-      - run: docker build -t pulseops-frontend ./frontend
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build and start Compose with observability
+        run: |
+          sed \
+            -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" \
+            -e "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" \
+            -e "s/^GRAFANA_ADMIN_PASSWORD=.*/GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 24)/" \
+            .env.example > .env
+          docker compose --profile observability up -d --build --wait --wait-timeout 120
+      - name: Check the dashboard and Prometheus scrape
+        run: |
+          grafana_password=$(sed -n 's/^GRAFANA_ADMIN_PASSWORD=//p' .env)
+          echo "::add-mask::$grafana_password"
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 \
+            -u "admin:$grafana_password" http://127.0.0.1:3000/api/dashboards/uid/pulseops-engine \
+            | jq -e '.dashboard.uid == "pulseops-engine"'
+          for attempt in {1..20}; do
+            if curl -fsSG --data-urlencode 'query=up{job="pulseops"}' http://127.0.0.1:9090/api/v1/query \
+              | jq -e '.data.result[0].value[1] == "1"'; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - run: npm ci
+        working-directory: frontend
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: npm run test:e2e
+        working-directory: frontend
+        env:
+          PULSEOPS_TEST_ENDPOINT: https://example.invalid
+      - name: Container diagnostics
+        if: failure()
+        run: docker compose --profile observability logs --no-color --tail=100
+      - name: Stop test services
+        if: always()
+        run: docker compose --profile observability down

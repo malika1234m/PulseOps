@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   api,
+  type AlertDelivery,
   type Channel,
   type ChannelInput,
   type Incident,
@@ -198,18 +199,78 @@ export function Notifications() {
           </div>
         )}
       </article>
+      <DeliveryHistory version={version} />
       {edit && (
         <ChannelEditor channel={edit === 'new' ? undefined : edit} close={() => setEdit(undefined)} />
       )}
       {remove && (
         <ConfirmDelete
           title="Delete notification channel?"
-          description="Queued alerts for this channel will be removed."
+          description="Alerts and delivery history for this channel will be removed."
           path={`/channels/${remove.id}`}
           onClose={() => setRemove(undefined)}
         />
       )}
     </>
+  )
+}
+
+const deliveryLabel = {
+  queued: 'Queued',
+  retrying: 'Retrying',
+  delivered: 'Delivered',
+  failed: 'Failed',
+}
+const eventLabel = { downtime: 'Downtime', recovery: 'Recovery', ssl: 'TLS expiration' }
+
+function DeliveryHistory({ version }: { version: number }) {
+  const history = useData<AlertDelivery[]>('/notification-history', version)
+  return (
+    <article className="card">
+      <div className="card-heading">
+        <div>
+          <h2>Delivery history</h2>
+          <p>Latest 50 alerts across your channels.</p>
+        </div>
+      </div>
+      {history.error ? (
+        <ErrorState error={history.error} retry={history.retry} />
+      ) : !history.data ? (
+        <Loading />
+      ) : history.data.length ? (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Monitor</th>
+                <th>Event</th>
+                <th>Channel</th>
+                <th>Status</th>
+                <th>Attempts</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.data.map((alert) => (
+                <tr key={alert.id}>
+                  <td>{alert.monitor}</td>
+                  <td>{eventLabel[alert.event]}</td>
+                  <td>{alert.channel === 'email' ? 'Email' : 'Discord'}</td>
+                  <td>
+                    {deliveryLabel[alert.status]}
+                    {alert.last_error && <small>{alert.last_error}</small>}
+                  </td>
+                  <td className="mono">{alert.attempts}</td>
+                  <td>{date(alert.sent_at ?? alert.created_at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <Empty title="No alerts yet">Alerts appear here after a monitor triggers a notification.</Empty>
+      )}
+    </article>
   )
 }
 

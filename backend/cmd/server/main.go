@@ -121,7 +121,7 @@ func run() error {
 			return result
 		},
 	}
-	delivery := notification.Delivery{DB: db, Webhooks: webhooks, SMTPAddress: os.Getenv("SMTP_ADDRESS"),
+	delivery := notification.Delivery{DB: db, Changed: api.Changed, Webhooks: webhooks, SMTPAddress: os.Getenv("SMTP_ADDRESS"),
 		SMTPUser: os.Getenv("SMTP_USER"), SMTPPassword: os.Getenv("SMTP_PASSWORD"), From: smtpFrom}
 	address := os.Getenv("LISTEN_ADDR")
 	if address == "" {

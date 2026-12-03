@@ -1,8 +1,11 @@
 import { expect, test } from '@playwright/test'
 
-const endpoint = process.env.PULSEOPS_TEST_ENDPOINT ?? 'https://example.com'
+const endpoint = process.env.PULSEOPS_TEST_ENDPOINT ?? 'https://example.invalid'
 
-test('register, monitor a service, publish status, and sign out', async ({ page, browser }) => {
+test('register, monitor, review an alert, publish status, and rotate credentials', async ({
+  page,
+  browser,
+}) => {
   const slug = `smoke-${Date.now()}`
   await page.goto('/')
   await page.getByRole('link', { name: 'Get started' }).click()
@@ -11,6 +14,13 @@ test('register, monitor a service, publish status, and sign out', async ({ page,
   await page.getByRole('button', { name: 'Create account' }).click()
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
   await expect(page.getByText('Live updates')).toBeVisible()
+  await page.getByRole('link', { name: 'Notifications' }).click()
+  await page.getByRole('button', { name: 'Add channel' }).click()
+  const channel = page.getByRole('dialog', { name: 'Add notification channel' })
+  await channel.getByLabel('Email address').fill('ops@example.invalid')
+  await channel.getByRole('button', { name: 'Add channel' }).click()
+  await expect(page.getByText('ops@example.invalid')).toBeVisible()
+  await page.getByRole('link', { name: 'Overview' }).click()
   await page.getByRole('link', { name: 'Add monitor' }).click()
   await page.getByLabel('Monitor name').fill('Public endpoint')
   await page.getByLabel('Endpoint URL').fill(endpoint)
@@ -25,6 +35,9 @@ test('register, monitor a service, publish status, and sign out', async ({ page,
   await expect(page.getByRole('cell', { name: /Failed/ })).toBeVisible()
   await page.getByRole('link', { name: 'Incidents' }).click()
   await expect(page.getByRole('cell', { name: 'Active', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Notifications' }).click()
+  await expect(page.getByRole('heading', { name: 'Delivery history' })).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: 'Public endpoint' })).toContainText('Downtime')
   await page.getByRole('link', { name: 'Status Pages' }).click()
   await page.getByRole('button', { name: 'Create page' }).click()
   await page.getByLabel('Title').fill('Public service status')
@@ -33,13 +46,38 @@ test('register, monitor a service, publish status, and sign out', async ({ page,
   await page.getByLabel('Publish this page').check()
   await page.getByRole('button', { name: 'Save status page' }).click()
   await expect(page.getByRole('heading', { name: 'Public service status' })).toBeVisible()
+  await page.getByRole('button', { name: 'Schedule maintenance' }).click()
+  const maintenance = page.getByRole('dialog', { name: 'Schedule maintenance' })
+  const timestamp = (hours: number) => new Date(Date.now() + hours * 3600000).toISOString().slice(0, 16)
+  await maintenance.getByLabel('Title').fill('Network maintenance')
+  await maintenance.getByLabel('Announcement').fill('Routine connection upgrade.')
+  await maintenance.getByLabel('Starts at').fill(timestamp(1))
+  await maintenance.getByLabel('Ends at').fill(timestamp(2))
+  await maintenance.getByRole('button', { name: 'Schedule maintenance' }).click()
+  await expect(page.getByText('Network maintenance')).toBeVisible()
   const visitor = await browser.newPage()
   await visitor.goto(`/status/${slug}`)
   await expect(visitor.getByRole('heading', { name: 'Public service status' })).toBeVisible()
   await expect(visitor.getByText('Service disruption detected')).toBeVisible()
+  await expect(visitor.getByText('Network maintenance')).toBeVisible()
+  await page.getByRole('button', { name: 'Edit page' }).click()
+  await page.getByLabel('Publish this page').uncheck()
+  await page.getByRole('button', { name: 'Save status page' }).click()
+  await expect(page.getByText('Draft', { exact: true })).toBeVisible()
+  await visitor.reload()
+  await expect(visitor.getByRole('alert')).toContainText('Resource not found')
   await visitor.close()
+  await page.getByRole('link', { name: 'Settings' }).click()
+  await page.getByLabel('Current password').fill('end to end test password')
+  await page.getByLabel('New password').fill('updated end to end password')
+  await page.getByRole('button', { name: 'Update password' }).click()
+  await expect(page.getByText('Password updated')).toBeVisible()
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByRole('heading', { name: 'Sign in to PulseOps' })).toBeVisible()
-  await page.goto('/app')
+  await page.goto('/app', { waitUntil: 'commit' })
   await expect(page.getByRole('heading', { name: 'Sign in to PulseOps' })).toBeVisible()
+  await page.getByLabel('Email address').fill(`${slug}@example.com`)
+  await page.getByLabel('Password').fill('updated end to end password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
 })

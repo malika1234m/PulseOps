@@ -10,15 +10,15 @@ Certificate expiry comes from the verified final HTTPS response. Alerts are gene
 
 ## Notification delivery
 
-The worker transaction writes outbox rows for configured recipients. A single dispatcher retries failed deliveries with exponential backoff up to five attempts. The unique event key prevents duplicate queue entries. A remote delivery can still duplicate when delivery succeeds but the application cannot record that success. Email requires a STARTTLS relay and Discord requires an HTTPS Discord webhook. Webhook URLs are masked in API output and should be treated as secrets in database backups.
+The worker transaction writes outbox rows for configured recipients. A single dispatcher retries failed deliveries with exponential backoff up to five attempts. The unique event key prevents duplicate queue entries. A remote delivery can still duplicate when delivery succeeds but the application cannot record that success. Email requires a STARTTLS relay and Discord requires an HTTPS Discord webhook. The Notifications page shows queued, retrying, delivered, and failed alerts across the account. Webhook URLs are masked in API output and should be treated as secrets in database backups.
 
 ## Security and scaling
 
 The dialer uses a direct connection to the validated IP and preserves the original HTTP Host and TLS name. Re-resolution on redirects, a public-address policy, TLS validation, and a port allowlist limit server-side request forgery. User-supplied outbound targets remain sensitive. In production, enforce an independent network egress policy and deny instance metadata at the infrastructure layer.
 
-Nginx serves the SPA and API on one origin. The cookie uses SameSite Strict, HttpOnly, and Secure behind HTTPS. Authentication endpoints have in-memory limits by peer and globally. Deployments behind a common reverse proxy share the peer quota. Configure a per-client edge quota if several users share a deployment. Logout clears the browser cookie. An already-issued JWT remains valid until expiry, so server-side revocation would be required for immediate invalidation.
+Nginx serves the SPA and API on one origin. The cookie uses SameSite Strict, HttpOnly, and Secure behind HTTPS. Authentication endpoints have in-memory limits by peer and globally. Deployments behind a common reverse proxy share the peer quota. Configure a per-client edge quota if several users share a deployment. A JWT identifies a PostgreSQL session. Logout revokes that session. Changing a password invalidates all old sessions and issues a replacement to the requesting browser. Deployment of migration 002 requires users with earlier cookies to sign in again.
 
-The PostgreSQL advisory lock protects the scheduler and dispatcher in a single active server design. This is not a horizontal failover protocol. A distributed deployment would use expiring leases with fencing, a shared event bus, and workers on an isolated egress network. At scale, replace full retention deletes with batches or partition expiration and materialize rollups for dashboards.
+The PostgreSQL advisory lock protects the scheduler and dispatcher in a single active server design. This is not a horizontal failover protocol. A distributed deployment would use expiring leases with fencing, a shared event bus, and workers on an isolated egress network. At scale, replace batched retention deletes with partition expiration and materialize rollups for dashboards.
 
 ## Reproducing tests
 

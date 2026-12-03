@@ -37,6 +37,8 @@ func TestCheck(t *testing.T) {
 			<-r.Context().Done()
 		case "/redirect":
 			http.Redirect(w, r, "http://127.0.0.1/", 302)
+		case "/follow":
+			http.Redirect(w, r, "/healthy", 307)
 		default:
 			w.WriteHeader(503)
 		}
@@ -49,14 +51,20 @@ func TestCheck(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 	}
 	for _, tc := range []struct {
-		path    string
-		success bool
-		status  int
+		path, method     string
+		expected, status int
+		success          bool
 	}{
-		{"/healthy", true, 204}, {"/failure", false, 503}, {"/slow", false, 0}, {"/redirect", false, 0},
+		{"/healthy", "GET", 204, 204, true},
+		{"/failure", "GET", 204, 503, false},
+		{"/slow", "GET", 204, 0, false},
+		{"/redirect", "GET", 204, 0, false},
+		{"/redirect", "GET", 302, 302, true},
+		{"/follow", "GET", 204, 204, true},
+		{"/follow", "POST", 204, 307, false},
 	} {
-		t.Run(tc.path, func(t *testing.T) {
-			res := Check(context.Background(), client, Target{URL: "http://public.example" + tc.path, Method: "GET", Expected: 204, Timeout: 1})
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			res := Check(context.Background(), client, Target{URL: "http://public.example" + tc.path, Method: tc.method, Expected: tc.expected, Timeout: 1})
 			if res.Success != tc.success || res.Status != tc.status {
 				t.Fatalf("unexpected result: %+v", res)
 			}

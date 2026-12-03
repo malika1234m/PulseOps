@@ -393,7 +393,7 @@ Where should authentication occur? Before a protected handler reads or changes t
 
 **Exercise**
 
-Trace how a JWT’s subject reaches the SQL arguments for deleting a monitor.
+Trace how `identity` reads the JWT in `backend/internal/handler/session.go`, how `authorize` checks the PostgreSQL session, and how the user ID reaches the delete query. Reuse an expired test session in the integration suite and check that it returns HTTP 401.
 
 ## Dependency injection
 

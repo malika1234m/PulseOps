@@ -11,6 +11,9 @@ import (
 //go:embed 001.sql
 var Initial string
 
+//go:embed 002.sql
+var sessions string
+
 func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -22,7 +25,7 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
  )`); err != nil {
 		return err
 	}
-	for index, sql := range []string{Initial} {
+	for index, sql := range []string{Initial, sessions} {
 		version := index + 1
 		var applied bool
 		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=$1)`, version).Scan(&applied); err != nil {

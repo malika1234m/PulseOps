@@ -94,7 +94,7 @@ func (e Engine) Run(ctx context.Context) {
 func (e Engine) runCheck(ctx context.Context, target Target) Result {
 	result := e.Check(ctx, target)
 	// Automatically retry read-only checks, never a potentially mutating request.
-	if target.Method != "GET" && target.Method != "HEAD" {
+	if !retryableMethod(target.Method) {
 		return result
 	}
 	for _, delay := range []time.Duration{250 * time.Millisecond, 500 * time.Millisecond} {
